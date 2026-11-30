@@ -11,7 +11,7 @@ A convolutional neural network (CNN) that recognizes handwritten digits (0 to 9)
    - a diagram of the network that follows the settings.
 3. **Let visitors retrain it** with their own settings (layers, filters, dropout, learning rate, epochs and more) and compare the new model with the saved one.
 
-The page is a React single-page app in `web/` with one adaptive design for phone, tablet and desktop. It will be hosted for free on GitHub Pages and run the saved model in the visitor's browser with TensorFlow.js. Retraining runs on a free Hugging Face Space. The web app is built and lives in `web/`. It is not published yet, so for now it runs locally (see "Run the web app" below). See [PLAN.md](PLAN.md) and [web/ARCHITECTURE.md](web/ARCHITECTURE.md).
+The page is a React single-page app in `web/` with one adaptive design for phone, tablet and desktop. It is live at https://cnndigits.online on GitHub Pages and runs the saved model in the visitor's browser with TensorFlow.js. Retraining runs on the training server in `server/` (Docker on Max's Mac, reached at https://train.cnndigits.online through a Cloudflare tunnel). See [PLAN.md](PLAN.md) and [web/ARCHITECTURE.md](web/ARCHITECTURE.md).
 
 ## Model
 
@@ -35,7 +35,7 @@ Best result so far: **99.58% test accuracy** (41 mistakes out of 10,000 test ima
 | `notebook/cnn_digits.py` | The Colab notebook exported as Python: data loading, model, training, evaluation, error analysis and the experiment log. [Open the original in Colab](https://colab.research.google.com/drive/1bzUqcdbaJqzTtpU9TNm4z-twWFE81OiE). |
 | `PLAN.md` | The plan for the web app: options, hosting and cost, and the phases. |
 | `web/` | The web app (React, Vite, TypeScript). `web/ARCHITECTURE.md` describes its structure. |
-| `server/` | The training server for the Hugging Face Space (Python, FastAPI). |
+| `server/` | The training server (Python, FastAPI, Docker). |
 | `README.md` | This file. |
 
 ## Run the web app

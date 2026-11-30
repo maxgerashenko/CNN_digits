@@ -52,7 +52,7 @@ jobs:
       - run: npm test
       - run: npm run build
         env:
-          # Address of the training server (the Hugging Face Space). Set it as
+          # Address of the training server (https://train.cnndigits.online). Set it as
           # a repository variable; empty means training is switched off.
           VITE_TRAINING_SERVER_URL: ${{ vars.VITE_TRAINING_SERVER_URL }}
           # Google Tag Manager container ID (GTM-XXXXXXX). Optional repository
