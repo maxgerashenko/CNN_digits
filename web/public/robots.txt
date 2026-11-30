@@ -1,6 +1,8 @@
-# Every search engine and AI assistant may read the whole site.
+# Every search engine and AI assistant may read the whole site, except the previews.
 User-agent: *
 Allow: /
+# Pull request previews are test copies of the site.
+Disallow: /pr-preview/
 
 # AI search and assistant crawlers, named so their access is clear.
 User-agent: GPTBot
@@ -12,5 +14,6 @@ User-agent: PerplexityBot
 User-agent: Google-Extended
 User-agent: Bingbot
 Allow: /
+Disallow: /pr-preview/
 
 Sitemap: https://cnndigits.online/sitemap.xml
