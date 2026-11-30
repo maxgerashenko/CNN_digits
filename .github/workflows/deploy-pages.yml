@@ -2,8 +2,8 @@ name: Test and deploy web app
 
 # Tests and build run on every pull request and push that touch the web app,
 # its training server test or this file, and on manual runs. The site is
-# published to GitHub Pages only when someone starts this workflow by hand
-# from main; a push or a pull request never publishes. Before the first
+# published to GitHub Pages on every push to main (a merged pull request)
+# and on a manual run from main; a pull request never publishes. Before the first
 # publish, GitHub Pages must be switched on in the repository settings
 # (Settings > Pages > Source: GitHub Actions) and the repository variable
 # VITE_TRAINING_SERVER_URL (the address of the training server) must be set.
@@ -57,17 +57,17 @@ jobs:
           # Google Tag Manager container ID (GTM-XXXXXXX). Optional repository
           # variable; empty uses the app's default container, "off" loads none.
           VITE_GTM_ID: ${{ vars.VITE_GTM_ID }}
-      # The Pages artifact is made only for a manual run from main.
+      # The Pages artifact is made only for a push or a manual run on main.
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: web/dist
 
-  # Publishes the site. Skipped (not failed) on pull requests, pushes and
-  # manual runs from any branch other than main.
+  # Publishes the site. Skipped (not failed) on pull requests and on manual
+  # runs from any branch other than main.
   deploy:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       pages: write
