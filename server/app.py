@@ -518,8 +518,31 @@ def create_app(
         threading.Thread(target=warm_up, daemon=True, name="warm-up").start()
         yield
 
-    app = FastAPI(title="CNN digits training server", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json pages: the web app does not need them,
+    # and they would show strangers the whole API.
+    app = FastAPI(
+        title="CNN digits training server",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.manager = manager
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """Safety headers on every answer.
+
+        Strict-Transport-Security: browsers use only HTTPS for this address for
+        180 days. Only train.cnndigits.online is covered (no subdomains).
+        X-Content-Type-Options: browsers never guess a file type, so a model
+        file can not be run as a script or page.
+        """
+        response = await call_next(request)
+        response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
     # Let the GitHub Pages site call this server (server/cors.py, issue #9).
     cors = _optional_sibling("cors")

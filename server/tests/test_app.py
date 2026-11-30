@@ -463,3 +463,15 @@ def test_works_with_the_real_limits_and_cors_files(trainer, monkeypatch):
         assert allowed.headers.get("access-control-allow-origin") == "https://maxgerashenko.github.io"
         other = c.get("/wake", headers={"Origin": "https://example.com"})
         assert "access-control-allow-origin" not in other.headers
+
+
+def test_api_docs_pages_are_hidden(client):
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
+def test_security_headers_are_sent(client):
+    response = client.get("/wake")
+    assert response.headers["strict-transport-security"] == "max-age=15552000"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
