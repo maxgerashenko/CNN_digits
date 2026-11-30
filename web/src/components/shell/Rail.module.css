@@ -19,3 +19,8 @@
 .spacer {
   flex-grow: 1;
 }
+
+.about {
+  margin-top: -12px;
+  padding: 0 8px;
+}

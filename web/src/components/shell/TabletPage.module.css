@@ -30,3 +30,9 @@
   gap: var(--space-tablet-gap);
   padding: 0 var(--space-tablet-x) var(--space-tablet-x);
 }
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-tablet-gap);
+}

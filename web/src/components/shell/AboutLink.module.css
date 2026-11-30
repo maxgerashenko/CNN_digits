@@ -1,0 +1,10 @@
+.link {
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
+  text-decoration: none;
+}
+
+.link:hover {
+  color: var(--color-accent-soft);
+  text-decoration: underline;
+}

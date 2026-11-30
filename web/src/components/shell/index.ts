@@ -1,5 +1,6 @@
 // The frame of the app. Screens use Screen; pages use TabletPage, Panes and Pane.
 
+export { AboutLink } from './AboutLink';
 export { AppShell } from './AppShell';
 export { ModeNav, type ModeNavProps } from './ModeNav';
 export { Screen, type ScreenProps } from './Screen';

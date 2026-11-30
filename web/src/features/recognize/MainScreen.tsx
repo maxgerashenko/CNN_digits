@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { Screen } from '../../components/shell';
+import { AboutLink, Screen } from '../../components/shell';
 import { EmptyState, PillButton } from '../../components/ui';
 import { useLayoutMode } from '../../hooks/useLayoutMode';
 import { useInPane } from '../../hooks/usePane';
@@ -66,7 +66,9 @@ export function MainScreen({ className }: MainScreenProps) {
       footer={
         <>
           <PillButton to={ROUTES.train}>Train</PillButton>
-          <p className={styles.note}>Get your own model for recognition.</p>
+          <p className={styles.note}>
+            Get your own model for recognition. <AboutLink />
+          </p>
         </>
       }
     >
