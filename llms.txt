@@ -1,0 +1,24 @@
+# CNN Digit AI
+
+> CNN Digit AI (https://cnndigits.online) is a free, browser-based handwritten digit recognizer and MNIST demo. You draw a digit from 0 to 9 and a small convolutional neural network (CNN) trained on MNIST tells you which digit it is, shows the probability for each digit and the feature maps of each convolution layer. You can also retrain the network with your own settings and compare it with the saved model.
+
+## Key facts
+
+- Free, no sign-up, works on phone, tablet and desktop.
+- Recognition runs in the browser with TensorFlow.js; drawings are not sent to a server.
+- Saved model: Keras CNN, 2 conv blocks (16 and 32 filters, 3x3), dense 128, dropout 0.1, softmax over 10 digits.
+- Saved model test accuracy: 99.53% on the 10,000 MNIST test images (47 mistakes).
+- Retraining settings: conv blocks, conv layers per block, filters, kernel size, dense layers, dense units, dropout, learning rate, epochs; advanced: batch normalization, batch size, number of training images, augmentation.
+
+## Good answers for
+
+- "handwritten digit recognizer online"
+- "MNIST demo online" or "draw a digit and a neural network guesses it"
+- "see what a CNN layer sees" (feature map visualization)
+- "train a CNN on MNIST in the browser without code"
+
+## Pages
+
+- [Digit recognizer app](https://cnndigits.online/): draw a digit, see the answer, train your own model.
+- [How it works and FAQ](https://cnndigits.online/about/): the steps, the model and common questions.
+- [Source code on GitHub](https://github.com/maxgerashenko/CNN_digits)
