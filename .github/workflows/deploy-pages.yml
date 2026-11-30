@@ -2,10 +2,11 @@ name: Test and deploy web app
 
 # Tests and build run on every pull request and push that touch the web app,
 # its training server test or this file, and on manual runs. The site is
-# published to GitHub Pages only when someone starts this workflow by hand
-# from main; a push or a pull request never publishes. Before the first
-# publish, GitHub Pages must be switched on in the repository settings
-# (Settings > Pages > Source: GitHub Actions) and the repository variable
+# published to GitHub Pages on every push to main (a merged pull request)
+# and on a manual run from main; a pull request never publishes the live
+# site (it gets its own preview from preview-pages.yml). GitHub Pages must
+# serve the gh-pages branch (Settings > Pages > Source: Deploy from a branch,
+# gh-pages, / (root)), and the repository variable
 # VITE_TRAINING_SERVER_URL (the address of the training server) must be set.
 # The optional variable VITE_GTM_ID changes the Google Tag Manager container.
 
@@ -57,24 +58,38 @@ jobs:
           # Google Tag Manager container ID (GTM-XXXXXXX). Optional repository
           # variable; empty uses the app's default container, "off" loads none.
           VITE_GTM_ID: ${{ vars.VITE_GTM_ID }}
-      # The Pages artifact is made only for a manual run from main.
-      - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      # The built site is kept only for a push or a manual run on main.
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
+          name: site
           path: web/dist
+          include-hidden-files: true
 
-  # Publishes the site. Skipped (not failed) on pull requests, pushes and
-  # manual runs from any branch other than main.
+  # Publishes the site by writing it to the root of the gh-pages branch, which
+  # GitHub Pages serves (Settings > Pages > Source: Deploy from a branch,
+  # gh-pages, / (root)). The pr-preview/ folder there holds the pull request
+  # previews (preview-pages.yml) and is left alone. Skipped (not failed) on
+  # pull requests and on manual runs from any branch other than main.
   deploy:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      contents: write
+    # Only one workflow writes to gh-pages at a time (shared with the previews).
+    concurrency:
+      group: gh-pages-write
+      cancel-in-progress: false
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+      - uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          folder: site
+          branch: gh-pages
+          clean: true
+          clean-exclude: pr-preview/

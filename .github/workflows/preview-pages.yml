@@ -1,0 +1,64 @@
+name: PR preview
+
+# Builds the web app for each pull request and publishes it on GitHub Pages
+# under https://cnndigits.online/pr-preview/pr-<number>/. The link is posted as
+# a comment on the pull request and updated on each push. When the pull
+# request is closed or merged, its preview is removed.
+#
+# The previews live in the pr-preview/ folder of the gh-pages branch; the live
+# site (deploy-pages.yml) is the rest of that branch and never touches it.
+# Previews are on the real domain, so the training server accepts them, but
+# they are hidden from search engines and send nothing to Google Analytics.
+# Pull requests from forks get no preview (they cannot write to the repo).
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+    paths:
+      - 'web/**'
+      - '.github/workflows/preview-pages.yml'
+
+permissions: {}
+
+jobs:
+  preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    # Only one workflow writes to gh-pages at a time (shared with deploy-pages.yml).
+    concurrency:
+      group: gh-pages-write
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - if: github.event.action != 'closed'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - if: github.event.action != 'closed'
+        working-directory: web
+        run: |
+          npm ci
+          npx vite build
+          # A preview must not be indexed: it would compete with cnndigits.online.
+          find dist -name '*.html' -exec sed -i 's|<head>|<head>\n    <meta name="robots" content="noindex, nofollow" />|' {} +
+          rm -f dist/CNAME dist/robots.txt dist/sitemap.xml
+        env:
+          VITE_TRAINING_SERVER_URL: ${{ vars.VITE_TRAINING_SERVER_URL }}
+          # Previews do not send visits to Google Analytics.
+          VITE_GTM_ID: 'off'
+
+      # Deploys on open and push, removes the preview on close, and keeps one
+      # comment on the pull request with the link.
+      - uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: web/dist
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
+          pages-base-url: cnndigits.online

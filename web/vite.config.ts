@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
@@ -11,6 +13,14 @@ export default defineConfig({
     sourcemap: false,
     // TensorFlow.js is loaded on demand and is a large chunk by nature.
     chunkSizeWarningLimit: 2000,
+    // Two pages: the app, and the plain "How it works" page at /about/ that
+    // search engines and AI assistants can read without running the app.
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        about: resolve(import.meta.dirname, 'about/index.html'),
+      },
+    },
   },
   test: {
     globals: true,

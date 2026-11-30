@@ -24,8 +24,12 @@ export function AppShell() {
   // Training has nothing to show while idle: before the first run, and after "Back to settings".
   const idle = useTrainingStore((state) => state.phase === 'idle');
 
+  // The titles carry the words people search for; index.html starts with the Recognize one.
   useEffect(() => {
-    document.title = `${tab === 'train' ? 'Train' : 'Recognize'} · ${APP_NAME}`;
+    document.title =
+      tab === 'train'
+        ? `Train a CNN on MNIST in Your Browser · ${APP_NAME}`
+        : 'Handwritten Digit Recognizer Online: MNIST CNN Demo';
   }, [tab]);
 
   // A screen that is already on the page in this layout has no address of its own.

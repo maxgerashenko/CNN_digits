@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { AboutLink } from './AboutLink';
 import { ModeNav } from './ModeNav';
 import styles from './TabletPage.module.css';
 
@@ -20,7 +21,10 @@ export function TabletPage({ title, children }: TabletPageProps) {
     <div className={styles.page}>
       <header className={styles.header}>
         <h1 className={styles.title}>{title}</h1>
-        <ModeNav shape="pill" />
+        <div className={styles.end}>
+          <AboutLink />
+          <ModeNav shape="pill" />
+        </div>
       </header>
       <main className={styles.columns}>{children}</main>
     </div>
