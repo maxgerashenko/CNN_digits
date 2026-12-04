@@ -208,7 +208,7 @@ class ThreadRunner:
         self.closed = False
         ThreadRunner.made.append(self)
 
-    def run(self, settings, out_dir, on_progress):
+    def run(self, settings, out_dir, on_progress, time_limit=None):
         if self.fail:
             raise RuntimeError("the training process stopped. It may have run out of memory.")
         local = Job(settings)
@@ -217,7 +217,7 @@ class ThreadRunner:
             local.on_progress(*args, **kwargs)
             on_progress(local.epochs[-1])
 
-        return run_training(self.backend, settings, out_dir, progress, local.epochs)
+        return run_training(self.backend, settings, out_dir, progress, local.epochs, time_limit)
 
     def close(self):
         self.closed = True
@@ -475,3 +475,149 @@ def test_security_headers_are_sent(client):
     assert response.headers["strict-transport-security"] == "max-age=15552000"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+# -- limits: queue caps, time limit, body size ---------------------------------
+
+
+def limited_client(trainer, **limits):
+    backend = Backend(train=trainer.train, export=fake_export, default_settings=DEFAULTS, evaluate=fake_evaluate)
+    return TestClient(create_app(backend, **limits))
+
+
+def test_full_queue_answers_429(trainer):
+    with limited_client(trainer, max_waiting=2) as c:
+        trainer.gate.clear()  # the first run trains, the others wait
+        first = c.post("/train", json={}, headers={"CF-Connecting-IP": "10.0.0.1"})
+        wait_for(lambda: len(trainer.seen_settings) == 1)
+        for n in (2, 3):
+            assert c.post("/train", json={}, headers={"CF-Connecting-IP": f"10.0.0.{n}"}).status_code == 202
+        refused = c.post("/train", json={}, headers={"CF-Connecting-IP": "10.0.0.4"})
+        assert refused.status_code == 429
+        assert refused.headers["retry-after"] == "60"
+        assert "already waiting" in refused.json()["detail"]
+        assert c.get("/wake").json()["waiting"] == 2
+
+        trainer.gate.set()
+        assert wait_until_finished(c, first.json()["job_id"])["status"] == "done"
+        wait_for(lambda: c.get("/wake").json() == {"status": "ok", "busy": False, "waiting": 0})
+        assert c.post("/train", json={}, headers={"CF-Connecting-IP": "10.0.0.4"}).status_code == 202
+
+
+def test_one_visitor_can_not_fill_the_queue(trainer):
+    with limited_client(trainer, max_per_client=2) as c:
+        trainer.gate.clear()
+        me = {"CF-Connecting-IP": "203.0.113.7"}
+        first = c.post("/train", json={}, headers=me)
+        assert c.post("/train", json={}, headers=me).status_code == 202
+        refused = c.post("/train", json={}, headers=me)
+        assert refused.status_code == 429
+        assert "already have a training run" in refused.json()["detail"]
+        # Someone else can still join.
+        assert c.post("/train", json={}, headers={"CF-Connecting-IP": "198.51.100.1"}).status_code == 202
+
+        trainer.gate.set()
+        assert wait_until_finished(c, first.json()["job_id"])["status"] == "done"
+        assert c.post("/train", json={}, headers=me).status_code == 202
+
+
+def test_without_cloudflare_header_the_connection_address_counts(trainer):
+    with limited_client(trainer, max_per_client=1) as c:
+        trainer.gate.clear()
+        assert c.post("/train", json={}).status_code == 202
+        assert c.post("/train", json={}).status_code == 429
+        trainer.gate.set()
+
+
+def test_time_limit_stops_training_and_keeps_the_model():
+    seen = {}
+
+    def slow_train(settings, progress_callback=None, should_stop=None):
+        seen["should_stop"] = should_stop
+        epoch = 0
+        while not should_stop():
+            time.sleep(0.01)
+            epoch += 1
+            if epoch > 500:
+                raise AssertionError("the time limit never stopped training")
+        progress_callback({"epoch": 1, "loss": 0.5, "accuracy": 0.8})
+        return {"fake": "model"}
+
+    backend = Backend(train=slow_train, export=fake_export, default_settings=DEFAULTS, evaluate=fake_evaluate)
+    with TestClient(create_app(backend, time_limit=0.2)) as c:
+        job_id = c.post("/train", json={}).json()["job_id"]
+        status = wait_until_finished(c, job_id)
+    assert status["status"] == "done"
+    assert status["results"]["stopped_by_time_limit"] is True
+    assert status["results"]["training_seconds"] < 3
+    assert set(status["files"]) == {"model.json", "weights.bin"}
+
+
+def test_run_without_time_limit_is_not_marked_stopped(client):
+    job_id = client.post("/train", json={"epochs": 1}).json()["job_id"]
+    assert wait_until_finished(client, job_id)["results"]["stopped_by_time_limit"] is False
+
+
+def test_extra_worker_gets_the_time_limit(trainer):
+    limits_seen = []
+
+    class Recorder(ThreadRunner):
+        def run(self, settings, out_dir, on_progress, time_limit=None):
+            limits_seen.append(time_limit)
+            return super().run(settings, out_dir, on_progress, time_limit)
+
+    backend = Backend(train=trainer.train, export=fake_export, default_settings=DEFAULTS, evaluate=fake_evaluate)
+    app = create_app(backend, max_workers=2, make_runner=lambda: Recorder(backend), time_limit=42)
+    with TestClient(app) as c:
+        trainer.gate.clear()
+        jobs = [c.post("/train", json={}).json()["job_id"] for _ in range(2)]
+        wait_for(lambda: len(trainer.seen_settings) == 2)
+        trainer.gate.set()
+        for job_id in jobs:
+            assert wait_until_finished(c, job_id)["status"] == "done"
+    assert limits_seen == [42]
+
+
+def _stuck_child(conn):
+    conn.recv()  # takes the run, then never answers
+    time.sleep(60)
+
+
+def test_process_runner_closes_a_stuck_process(monkeypatch):
+    from server import app as app_module
+
+    runner = app_module.ProcessRunner(stuck_grace=0.2)
+    monkeypatch.setattr(app_module, "_training_process", _stuck_child)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="time limit"):
+        runner.run({"epochs": 1}, "/tmp", lambda data: None, time_limit=0.3)
+    assert time.monotonic() - started < 10
+    assert runner._process is None
+
+
+def test_large_body_is_refused(client, trainer):
+    big = json.dumps({"epochs": 1, "padding": "x" * 20_000})
+    refused = client.post("/train", content=big, headers={"Content-Type": "application/json"})
+    assert refused.status_code == 413
+    assert trainer.seen_settings == []
+
+
+def test_large_body_without_length_header_is_refused(client, trainer):
+    def chunks():
+        for _ in range(40):
+            yield b"x" * 1024
+
+    refused = client.post("/train", content=chunks(), headers={"Content-Type": "application/json"})
+    assert refused.status_code == 413
+    assert trainer.seen_settings == []
+
+
+def test_real_limits_file_sets_the_caps(trainer, monkeypatch):
+    monkeypatch.delitem(sys.modules, "server.limits")
+    from server import limits
+
+    backend = Backend(train=trainer.train, export=fake_export, default_settings=DEFAULTS)
+    manager = create_app(backend).state.manager
+    assert manager.max_waiting == limits.MAX_WAITING == 50
+    assert manager.max_per_client == limits.MAX_PER_CLIENT == 2
+    assert manager.time_limit == limits.TIME_LIMIT_SECONDS == 600
