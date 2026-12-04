@@ -63,6 +63,9 @@ TIME_LIMIT_SECONDS = _env_number("TRAIN_TIME_LIMIT_SECONDS", 600)
 #: Most visitors that may wait at once. A safety cap, set high on purpose.
 MAX_WAITING = int(_env_number("QUEUE_MAX_WAITING", 50))
 
+#: Most runs one visitor (one IP address) may have waiting or training at once.
+MAX_PER_CLIENT = int(_env_number("QUEUE_MAX_PER_CLIENT", 2))
+
 #: A waiting visitor who has not asked for their status for this long has
 #: closed the page, so they are removed and stop holding up the queue.
 HEARTBEAT_SECONDS = _env_number("QUEUE_HEARTBEAT_SECONDS", 30)
