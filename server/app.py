@@ -11,6 +11,16 @@ The web page calls these addresses:
 One training runs at a time, unless TRAIN_WORKERS allows more (see below).
 Other runs wait in line and are told their place.
 
+Limits, so a stranger can not keep the computer busy (numbers from limits.py):
+
+    - At most QUEUE_MAX_WAITING runs wait in line (default 50), and one visitor
+      (one IP address) may have at most QUEUE_MAX_PER_CLIENT runs waiting or
+      training (default 2). Past either cap, POST /train answers 429.
+    - Each run stops after TRAIN_TIME_LIMIT_SECONDS (default 600) and keeps
+      the model trained so far. An extra training process that does not
+      answer by then (plus QUEUE_STUCK_GRACE_SECONDS) is closed.
+    - The POST /train body may be at most 16 KB (413 if larger).
+
     TRAIN_WORKERS   How many runs may train at the same time (1 to 8, default 1).
                     The first trains inside the server. Each extra one trains in
                     its own Python process, which starts when the line needs it
@@ -33,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json
 import logging
 import multiprocessing
@@ -61,6 +72,15 @@ STREAM_KEEPALIVE_SECONDS = 15
 WORKERS_LIMIT = 8
 # An extra training process closes after this long without work.
 WORKER_IDLE_SECONDS = 120
+# The settings are a few hundred bytes; refuse bodies larger than this.
+MAX_BODY_BYTES = 16 * 1024
+# Extra time after the time limit before an extra training process that has not
+# answered is closed, when limits.py is not there to say.
+DEFAULT_STUCK_GRACE_SECONDS = 120
+
+
+class QueueFull(RuntimeError):
+    """Too many runs wait already, or this visitor has too many. Answered with 429."""
 
 
 def _workers_setting(name: str) -> int:
@@ -137,8 +157,11 @@ class Backend:
         self.load()
         return dict(self._defaults or {})
 
-    def train(self, settings: dict, progress_callback: Callable):
+    def train(self, settings: dict, progress_callback: Callable, should_stop: Callable | None = None):
+        """Train. `should_stop` is the time limit; it is passed on when the training code takes it."""
         self.load()
+        if should_stop is not None and _accepts(self._train, "should_stop"):
+            return self._train(settings, progress_callback=progress_callback, should_stop=should_stop)
         return self._train(settings, progress_callback=progress_callback)
 
     def export(self, model, out_dir: str) -> None:
@@ -155,6 +178,33 @@ class Backend:
     def evaluate(self, model) -> dict:
         self.load()
         return dict(self._evaluate(model)) if self._evaluate else {}
+
+
+def _accepts(func: Callable, name: str) -> bool:
+    """True if `func` takes a keyword argument called `name`."""
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+class TimeLimit:
+    """The time limit of one run. `should_stop()` turns True once it has passed.
+
+    The clock starts when the object is made, that is when training starts.
+    `time_limit=None` means no limit.
+    """
+
+    def __init__(self, time_limit: float | None):
+        self.time_limit = time_limit
+        self.started = time.monotonic()
+        self.reached = False
+
+    def should_stop(self) -> bool:
+        if self.time_limit is not None and time.monotonic() - self.started >= self.time_limit:
+            self.reached = True
+        return self.reached
 
 
 def _optional_sibling(name: str):
@@ -184,9 +234,10 @@ def _plain(value: Any) -> Any:
 class Job:
     """One training run."""
 
-    def __init__(self, settings: dict):
+    def __init__(self, settings: dict, client: str | None = None):
         self.id = uuid.uuid4().hex
         self.settings = settings
+        self.client = client  # who asked for it (IP address), for the per-visitor cap
         self.status = "queued"  # queued -> running -> done / error
         self.events: list[tuple[str, dict]] = []  # everything sent to the page, in order
         self.epochs: list[dict] = []
@@ -225,13 +276,22 @@ class Job:
         return self.status in ("done", "error")
 
 
-def run_training(backend: Backend, settings: dict, out_dir: str, on_progress: Callable, epochs: list) -> tuple:
+def run_training(
+    backend: Backend,
+    settings: dict,
+    out_dir: str,
+    on_progress: Callable,
+    epochs: list,
+    time_limit: float | None = None,
+) -> tuple:
     """Train, measure and export one model. Returns (results, file names).
 
     `epochs` is the list that `on_progress` fills, one entry per epoch.
+    After `time_limit` seconds training stops and the model so far is kept.
     """
     start = time.monotonic()
-    model = backend.train(settings, progress_callback=on_progress)
+    limit = TimeLimit(time_limit)
+    model = backend.train(settings, progress_callback=on_progress, should_stop=limit.should_stop)
     seconds = time.monotonic() - start
 
     results: dict = {}
@@ -240,6 +300,7 @@ def run_training(backend: Backend, settings: dict, out_dir: str, on_progress: Ca
     results.update(_plain(backend.evaluate(model)))
     results["epochs"] = len(epochs)
     results["training_seconds"] = round(seconds, 1)
+    results["stopped_by_time_limit"] = limit.reached
 
     backend.export(model, out_dir)
     files = sorted(p.name for p in Path(out_dir).iterdir() if p.is_file())
@@ -251,8 +312,9 @@ def run_training(backend: Backend, settings: dict, out_dir: str, on_progress: Ca
 def _training_process(conn) -> None:
     """The body of an extra training process. Trains what the server sends it.
 
-    It gets (settings, out_dir) and answers with ("epoch", data) after each
-    epoch, then ("done", (results, files)) or ("error", message). None ends it.
+    It gets (settings, out_dir, time_limit) and answers with ("epoch", data)
+    after each epoch, then ("done", (results, files)) or ("error", message).
+    None ends it.
     """
     backend = Backend()
     while True:
@@ -262,7 +324,7 @@ def _training_process(conn) -> None:
             return
         if message is None:
             return
-        settings, out_dir = message
+        settings, out_dir, time_limit = message
         local = Job(settings)  # only used to bring each epoch's numbers into one form
 
         def on_progress(*args, **kwargs):
@@ -270,7 +332,7 @@ def _training_process(conn) -> None:
             conn.send(("epoch", local.epochs[-1]))
 
         try:
-            conn.send(("done", run_training(backend, settings, out_dir, on_progress, local.epochs)))
+            conn.send(("done", run_training(backend, settings, out_dir, on_progress, local.epochs, time_limit)))
         except Exception as exc:
             log.exception("Training failed in the training process")
             conn.send(("error", str(exc)))
@@ -280,14 +342,17 @@ class ProcessRunner:
     """Trains in a separate Python process, so runs can train at the same time.
 
     The process starts with the first run and is reused for the next ones.
+    If a run does not finish within its time limit plus `stuck_grace`
+    seconds, the process is closed, so a stuck run can not hold the CPU.
     """
 
-    def __init__(self):
+    def __init__(self, stuck_grace: float = DEFAULT_STUCK_GRACE_SECONDS):
         self._context = multiprocessing.get_context("spawn")
         self._process = None
         self._conn = None
+        self._stuck_grace = stuck_grace
 
-    def run(self, settings: dict, out_dir: str, on_progress: Callable) -> tuple:
+    def run(self, settings: dict, out_dir: str, on_progress: Callable, time_limit: float | None = None) -> tuple:
         if self._process is None or not self._process.is_alive():
             self.close()
             self._conn, child = self._context.Pipe()
@@ -296,8 +361,12 @@ class ProcessRunner:
             )
             self._process.start()
             child.close()
-        self._conn.send((settings, out_dir))
+        self._conn.send((settings, out_dir, time_limit))
+        deadline = None if time_limit is None else time.monotonic() + time_limit + self._stuck_grace
         while True:
+            if deadline is not None and not self._conn.poll(max(0.0, deadline - time.monotonic())):
+                self.close(wait=0)
+                raise RuntimeError("the run went over the time limit and was stopped.")
             try:
                 kind, payload = self._conn.recv()
             except (EOFError, OSError):
@@ -310,7 +379,7 @@ class ProcessRunner:
             else:
                 raise RuntimeError(payload)
 
-    def close(self) -> None:
+    def close(self, wait: float = 5) -> None:
         process, conn = self._process, self._conn
         self._process = self._conn = None
         if conn is not None:
@@ -320,9 +389,12 @@ class ProcessRunner:
                 pass
             conn.close()
         if process is not None:
-            process.join(timeout=5)
+            process.join(timeout=wait)
             if process.is_alive():
                 process.terminate()
+                process.join(timeout=5)
+                if process.is_alive():
+                    process.kill()
 
 
 class JobManager:
@@ -333,6 +405,11 @@ class JobManager:
     through its own runner (a `ProcessRunner` unless `make_runner` gives
     something else) and stops after `idle_seconds` without work, unless it
     is one of the `warm_workers` that stay ready.
+
+    Limits (None means no limit): `max_waiting` runs may wait in line,
+    `max_per_client` runs may wait or train for one visitor, and each run
+    trains for at most `time_limit` seconds. `submit` raises QueueFull when a
+    cap is reached.
     """
 
     def __init__(
@@ -342,8 +419,14 @@ class JobManager:
         make_runner: Callable | None = None,
         idle_seconds: float = WORKER_IDLE_SECONDS,
         warm_workers: int | None = None,
+        max_waiting: int | None = None,
+        max_per_client: int | None = None,
+        time_limit: float | None = None,
     ):
         self.backend = backend
+        self.max_waiting = max_waiting
+        self.max_per_client = max_per_client
+        self.time_limit = time_limit
         self.max_workers = max_workers_from_env() if max_workers is None else max(1, int(max_workers))
         warm = warm_workers_from_env() if warm_workers is None else max(1, int(warm_workers))
         self.warm_workers = min(warm, self.max_workers)
@@ -360,9 +443,20 @@ class JobManager:
 
     # -- called by the API ---------------------------------------------------
 
-    def submit(self, settings: dict) -> Job:
-        job = Job(settings)
+    def submit(self, settings: dict, client: str | None = None) -> Job:
+        job = Job(settings, client)
         with self._lock:
+            if self.max_waiting is not None and len(self._waiting) >= self.max_waiting:
+                raise QueueFull(
+                    f"{len(self._waiting)} runs are already waiting to train. Please try again in a few minutes."
+                )
+            if self.max_per_client is not None and client is not None:
+                mine = sum(1 for other in self.jobs.values() if other.client == client and not other.finished)
+                if mine >= self.max_per_client:
+                    raise QueueFull(
+                        "You already have a training run waiting or in progress. "
+                        "Please wait for it to finish before starting another."
+                    )
             self.jobs[job.id] = job
             self._waiting.append(job)
             if self._worker is None or not self._worker.is_alive():
@@ -410,7 +504,12 @@ class JobManager:
                 while not self._waiting:
                     self._lock.wait()
                 job = self._take()
-            self._train(job, lambda out_dir: run_training(self.backend, job.settings, out_dir, job.on_progress, job.epochs))
+            self._train(
+                job,
+                lambda out_dir: run_training(
+                    self.backend, job.settings, out_dir, job.on_progress, job.epochs, self.time_limit
+                ),
+            )
             with self._lock:
                 self._free += 1
 
@@ -432,7 +531,7 @@ class JobManager:
                         else:  # one of the workers that stay ready
                             self._lock.wait()
                     job = self._take()
-                self._train(job, lambda out_dir: runner.run(job.settings, out_dir, job.on_progress))
+                self._train(job, lambda out_dir: runner.run(job.settings, out_dir, job.on_progress, self.time_limit))
                 with self._lock:
                     self._free += 1
         finally:
@@ -477,6 +576,37 @@ class JobManager:
                     shutil.rmtree(gone.out_dir, ignore_errors=True)
 
 
+async def _read_body(request: Request, limit: int) -> bytes:
+    """The request body, or a 413 answer once it is larger than `limit` bytes.
+
+    The Content-Length header is checked first; the body is also counted while
+    it arrives, in case the header is missing or wrong.
+    """
+    too_large = HTTPException(413, f"The settings are too large (at most {limit // 1024} KB).")
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > limit:
+        raise too_large
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise too_large
+    return bytes(body)
+
+
+def _client_address(request: Request) -> str | None:
+    """Who sent the request, for the per-visitor cap.
+
+    Behind the Cloudflare tunnel every request comes from the tunnel, so the
+    visitor's address is in the CF-Connecting-IP header that Cloudflare sets.
+    The server port is only open on 127.0.0.1, so outsiders can not fake it.
+    """
+    forwarded = request.headers.get("cf-connecting-ip", "").strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else None
+
+
 def _file_urls(job: Job) -> dict:
     return {name: f"/train/{job.id}/model/{name}" for name in job.files}
 
@@ -494,15 +624,32 @@ def create_app(
     make_runner: Callable | None = None,
     idle_seconds: float = WORKER_IDLE_SECONDS,
     warm_workers: int | None = None,
+    max_waiting: int | None = None,
+    max_per_client: int | None = None,
+    time_limit: float | None = None,
 ) -> FastAPI:
-    """Build the web API. The arguments after `backend` are for tests; see JobManager."""
+    """Build the web API. The arguments after `backend` are for tests; see JobManager.
+
+    The queue caps and the time limit come from limits.py when it is there;
+    the arguments override them.
+    """
     backend = backend or Backend()
+    # Safety limits for the settings and the queue (server/limits.py, issue #8).
+    limits = _optional_sibling("limits")
+    if limits is not None:
+        max_waiting = getattr(limits, "MAX_WAITING", None) if max_waiting is None else max_waiting
+        max_per_client = getattr(limits, "MAX_PER_CLIENT", None) if max_per_client is None else max_per_client
+        time_limit = getattr(limits, "TIME_LIMIT_SECONDS", None) if time_limit is None else time_limit
+    stuck_grace = getattr(limits, "STUCK_GRACE_SECONDS", DEFAULT_STUCK_GRACE_SECONDS)
     manager = JobManager(
         backend,
         max_workers=max_workers,
-        make_runner=make_runner,
+        make_runner=make_runner or (lambda: ProcessRunner(stuck_grace)),
         idle_seconds=idle_seconds,
         warm_workers=warm_workers,
+        max_waiting=max_waiting,
+        max_per_client=max_per_client,
+        time_limit=time_limit,
     )
 
     @asynccontextmanager
@@ -548,8 +695,6 @@ def create_app(
     cors = _optional_sibling("cors")
     if cors is not None:
         cors.add_cors(app)
-    # Safety limits for the settings (server/limits.py, issue #8).
-    limits = _optional_sibling("limits")
 
     def get_job(job_id: str) -> Job:
         job = manager.jobs.get(job_id)
@@ -566,7 +711,7 @@ def create_app(
     @app.post("/train", status_code=202)
     async def start_training(request: Request) -> dict:
         """Start a training run. Body: the settings as JSON; missing ones use the defaults."""
-        raw = await request.body()
+        raw = await _read_body(request, MAX_BODY_BYTES)
         try:
             body = json.loads(raw) if raw.strip() else {}
         except ValueError:
@@ -597,7 +742,10 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(400, f"{exc}")
 
-        job = manager.submit(settings)
+        try:
+            job = manager.submit(settings, _client_address(request))
+        except QueueFull as exc:
+            raise HTTPException(429, str(exc), headers={"Retry-After": "60"})
         return {
             "job_id": job.id,
             "status": job.status,
